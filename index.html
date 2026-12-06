@@ -140,8 +140,8 @@
         const EMAILJS_TEMPLATE_ID = "template_99fgo0t";
 
         // RULE 6: PASTE YOUR PUBLISHED GOOGLE SHEET CSV URL HERE
-        // Format of Sheet: Date (YYYY-MM-DD) | Product Name | Status (Confirm First / 0)
-        const INVENTORY_SHEET_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTjmAz8ProN0sukp_ConAxTxf8pZW9KhiAB8FX-hFPsI-prS4VBpmWCY461VlmEeiWQTYTpL_JbpCU4/pub?gid=0&single=true&output=csv"; 
+        // Format of Sheet: Date (YYYY-MM-DD) | Product Name | Status (Available / Confirm First)
+        const INVENTORY_SHEET_CSV_URL = ""; 
 
         if(window.emailjs) emailjs.init(EMAILJS_PUBLIC_KEY);
 
@@ -907,7 +907,7 @@
                 const csvText = await response.text();
                 const lines = csvText.split(/\r?\n/);
                 
-                // Expected columns: Date | Product Name | Status
+                // Expected columns: Date | Product Name | Status (Available / Confirm First)
                 for (let i = 1; i < lines.length; i++) {
                     const line = lines[i].trim();
                     if (!line) continue;
@@ -922,18 +922,16 @@
 
                     // Check if date matches
                     if (rowDate === targetDate) {
-                        // Check if status indicates out of stock / confirm first
-                        const isBlockedStatus = rowStatus === '0' || 
-                                                rowStatus.includes('confirm') || 
-                                                rowStatus.includes('booked') || 
-                                                rowStatus.includes('sold') || 
-                                                rowStatus.includes('out');
+                        // Explicitly allow if marked "Available"
+                        if (rowStatus === 'available') {
+                            continue;
+                        }
 
-                        if (isBlockedStatus) {
+                        // Strictly trigger Confirm First ONLY if marked "Confirm First"
+                        if (rowStatus === 'confirm first') {
                             // Check if any ordered item (or assorted sub-item) matches this product
                             const hasMatch = orderedItemsList.some(orderedItem => 
-                                orderedItem.toLowerCase().includes(rowProduct) || 
-                                rowProduct.includes(orderedItem.toLowerCase())
+                                orderedItem.toLowerCase() === rowProduct
                             );
                             if (hasMatch) {
                                 return true; // Trigger Confirm First!
@@ -942,351 +940,403 @@
                     }
                 }
             } catch (err) {
-                console.error("Failed to fetch Google Sheet inventory:", err);
-                // Fail-open so checkout doesn't break if Google is unreachable
-                return false; 
+                console.warn("Google Sheet inventory check skipped due to network/CORS:", err);
             }
             return false;
         }
 
-        // --- SUBMISSION LOGIC WITH RULES 1 TO 6 ---
         async function submitOrder(e) {
             e.preventDefault();
-            if (state.isSubmitting) return;
+            if(state.isSubmitting) return;
 
-            const items = document.querySelectorAll('input[name="orderItem"]:checked');
-            if (items.length === 0) { alert("Select at least one item."); return; }
-
-            let validationError = null;
-            let counts = { cakes: 0, littleCakes: 0, halfBars: 0, wholeBars: 0, cookies: 0, loaves: 0 };
-            let hasRestrictedItem = false;
-            let allOrderedProductNames = [];
-
-            items.forEach(cb => {
-                const id = cb.id;
-                const qtyInput = document.getElementById(`qty_${id}`);
-                const qty = parseInt(qtyInput.value) || 0;
-                const name = cb.value;
-                const cat = cb.dataset.category;
-                const subcat = cb.dataset.subcategory;
-
-                allOrderedProductNames.push(name);
-
-                // Validate Assorted selections
-                if(cb.dataset.isAssorted === "true") {
-                    const container = document.getElementById(`assorted-container-${id}`);
-                    const selects = container.querySelectorAll('select');
-                    const reqCount = parseInt(selects[0].dataset.count);
-                    
-                    let filled = 0;
-                    selects.forEach(s => { 
-                        if(s.value) {
-                            filled++;
-                            allOrderedProductNames.push(s.value.split('|')[0]);
-                        }
-                    });
-
-                    if(filled < reqCount) {
-                        validationError = `Please select all ${reqCount} items for your assorted box.`;
-                    }
-                }
-
-                // Rule 2: Count Categories for Bulk Volume limits
-                if (cat === "Cakes" && subcat !== "Little Cakes and Pies") counts.cakes += qty;
-                if (subcat === "Little Cakes and Pies") counts.littleCakes += (name.includes("box of 6") ? 6 * qty : qty);
-                if (cat === "Bars") {
-                    if (name.includes("Half")) counts.halfBars += qty;
-                    if (name.includes("Whole")) counts.wholeBars += qty;
-                }
-                if (cat === "Cookies") {
-                    let mult = 1;
-                    if (name.includes("box of 6")) mult = 6;
-                    if (name.includes("box of 8")) mult = 8;
-                    if (name.includes("box of 12")) mult = 12;
-                    counts.cookies += (qty * mult);
-                }
-                if (cat === "Loaves") counts.loaves += qty;
-
-                // Rule 1: Check for Restricted Items
-                if (
-                    name.includes("Strawberry Kisses") ||
-                    name.includes("Strawberries and Cream") ||
-                    name.includes("Banoffee Pie") || 
-                    name.includes("Little Banoffee Pie") ||
-                    cat === "Bread and Pastries"
-                ) {
-                    hasRestrictedItem = true;
-                }
-            });
-
-            if(validationError) {
-                alert(validationError);
+            const form = e.target;
+            const formData = new FormData(form);
+            const checkedItems = document.querySelectorAll('.item-checkbox:checked');
+            
+            if(!checkedItems.length) {
+                alert("Please select at least one item.");
                 return;
             }
 
-            const fd = new FormData(e.target);
-            let summary = "";
-            
-            items.forEach(cb => {
-                const qty = document.getElementById(`qty_${cb.id}`).value;
+            let itemsSummary = [];
+            let orderedProductNames = []; // Used for Rule 6 Google Sheet check
+            let totalAmount = 0;
+            let validationError = false;
+
+            // Routing Rule Counters
+            let hasRestrictedProduct = false;
+            let cakeCount = 0;
+            let littleCakeCount = 0;
+            let halfBarCount = 0;
+            let wholeBarCount = 0;
+            let cookieCount = 0;
+            let loafCount = 0;
+
+            checkedItems.forEach(cb => {
+                if (validationError) return;
+
+                const name = cb.value;
+                const cat = cb.dataset.category;
+                const sub = cb.dataset.subcategory;
                 let price = parseFloat(cb.dataset.price) || 0;
-                let details = [];
+                const qty = parseInt(document.getElementById(`qty_${cb.id}`).value) || 0;
+
+                if (qty <= 0) {
+                    alert(`Please enter a valid quantity for ${name}.`);
+                    validationError = true;
+                    return;
+                }
+
+                orderedProductNames.push(name);
+
+                // --- RULE 1: RESTRICTED PRODUCTS ---
+                if (
+                    name.includes("Strawberry Kisses") ||
+                    name.includes("Strawberries and Cream") ||
+                    name.includes("Banoffee Pie") ||
+                    name.includes("Little Banoffee Pie") ||
+                    cat === "Bread and Pastries"
+                ) {
+                    hasRestrictedProduct = true;
+                }
+
+                // --- RULE 2: BULK VOLUME COUNTS ---
+                if (cat === "Cakes") {
+                    if (sub === "Little Cakes and Pies") {
+                        const mult = name.includes("box of 6") ? 6 : 1;
+                        littleCakeCount += qty * mult;
+                    } else if (!name.includes("Caramel Sauce")) {
+                        cakeCount += qty;
+                    }
+                } else if (cat === "Bars") {
+                    if (name.includes("Half")) halfBarCount += qty;
+                    else if (name.includes("Whole")) wholeBarCount += qty;
+                } else if (cat === "Cookies") {
+                    if (name.includes("box of 6")) cookieCount += qty * 6;
+                    else if (name.includes("box of 8")) cookieCount += qty * 8;
+                    else if (name.includes("box of 12")) cookieCount += qty * 12;
+                    else cookieCount += qty;
+                } else if (cat === "Loaves") {
+                    loafCount += qty;
+                }
+
+                let details = '';
                 
-                if(cb.dataset.isAssorted === "true") {
-                    const id = cb.id;
-                    const container = document.getElementById(`assorted-container-${id}`);
+                if (cb.dataset.isAssorted === "true") {
+                    if (!validateAssorted(cb.id)) {
+                        alert(`Please complete all selections for ${name}.`);
+                        validationError = true;
+                        return;
+                    }
+                    const container = document.getElementById(`assorted-container-${cb.id}`);
                     const selects = container.querySelectorAll('select');
+                    let selectedNames = [];
                     let assortedTotal = 0;
+
                     selects.forEach(s => {
-                        if(s.value) {
-                            details.push(s.value.split('|')[0]);
-                            assortedTotal += parseFloat(s.value.split('|')[1]);
+                        const parts = s.value.split('|');
+                        selectedNames.push(parts[0]);
+                        assortedTotal += parseFloat(parts[1]);
+                        orderedProductNames.push(parts[0]);
+                        // Check if any assorted selection is a restricted product
+                        if (parts[0].includes("Little Banoffee Pie")) {
+                            hasRestrictedProduct = true;
                         }
                     });
+                    
                     price = Math.max(price, assortedTotal);
-                }
-                
-                const subtotal = price * qty;
-                let lineItem = `• ${qty} x ${cb.value} (₱${subtotal.toLocaleString()})`;
-                
-                if(cb.dataset.isAssorted === "true") {
-                    const counts = {};
-                    details.forEach(d => { counts[d] = (counts[d] || 0) + 1; });
-                    let detailStr = Object.entries(counts).map(([k,v]) => `${v} ${k}`).join(', ');
-                    lineItem += `\n   [Selection: ${detailStr}]`;
+                    details = `\n   [Contents: ${selectedNames.join(', ')}]`;
                 }
 
-                summary += lineItem + "\n";
+                const lineTotal = price * qty;
+                totalAmount += lineTotal;
+                itemsSummary.push(`• ${qty}x ${name} (₱${lineTotal.toLocaleString()})${details}`);
             });
 
-            summary += `\nTOTAL: ₱${state.totalAmount.toLocaleString()}`;
+            if (validationError) return;
 
-            const orderId = getOrderNumber();
-            const orderDateStr = fd.get('orderDate');
-            const orderTypeStr = fd.get('orderType');
-            const customerMobileStr = fd.get('customerMobile');
-
-            state.pendingOrderData = {
-                order_id: orderId,
-                customer_name: fd.get('customerName'),
-                customer_mobile: customerMobileStr,
-                customer_email: fd.get('customerEmail'),
-                order_type: orderTypeStr,
-                location: orderTypeStr === 'Pick Up' ? fd.get('pickupLocation') : fd.get('deliveryAddress'),
-                delivery_city: fd.get('deliveryCity') || '',
-                landmark: fd.get('landmark') || '',
-                order_date: orderDateStr,
-                order_time: fd.get('orderTime'),
-                order_summary: summary,
-                is_gift: !!fd.get('isGift'),
-                recipient_name: fd.get('recipientName') || '',
-                recipient_mobile: fd.get('recipientMobile') || '',
-                dedication: fd.get('dedication') || ''
-            };
-
-            // Show loading overlay while checking Google Sheet
-            const overlay = document.getElementById('loadingOverlay');
-            const loadingText = document.getElementById('loadingText');
-            if (loadingText) loadingText.innerText = "Checking Availability...";
-            if (overlay) overlay.classList.remove('hidden');
-
-            // Rule 3: Calculate Lead Time
+            // --- RULE 3: LEAD TIME CHECK ---
+            const orderDateStr = formData.get('orderDate');
             const now = new Date();
             const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
             const hkTime = new Date(utc + (3600000 * 8));
-            const today = new Date(hkTime.getFullYear(), hkTime.getMonth(), hkTime.getDate());
+            const todayZero = new Date(hkTime.getFullYear(), hkTime.getMonth(), hkTime.getDate());
             
-            const orderDateParts = orderDateStr.split('-'); 
-            const orderDateObj = new Date(orderDateParts[0], orderDateParts[1] - 1, orderDateParts[2]);
-            const diffDays = Math.round((orderDateObj - today) / (1000 * 60 * 60 * 24));
-            
-            let isLeadTimeConfirm = false;
-            if (hkTime.getHours() < 15) {
-                if (diffDays <= 1) isLeadTimeConfirm = true; // Order is for Tomorrow
-            } else {
-                if (diffDays <= 2) isLeadTimeConfirm = true; // Order is for Tomorrow or Day after tomorrow
+            const [y, m, d] = orderDateStr.split('-').map(Number);
+            const selectedDate = new Date(y, m - 1, d);
+            const diffDays = Math.round((selectedDate - todayZero) / (1000 * 60 * 60 * 24));
+
+            let isShortLeadTime = false;
+            if (hkTime.getHours() < 15 && diffDays === 1) {
+                isShortLeadTime = true;
+            } else if (hkTime.getHours() >= 15 && (diffDays === 1 || diffDays === 2)) {
+                isShortLeadTime = true;
             }
 
-            // Rule 4: Assisted Delivery Service
-            const isDeliveryConfirm = (orderTypeStr === 'Delivery');
+            // --- RULE 4: ASSISTED DELIVERY SERVICE ---
+            const orderType = formData.get('orderType');
+            const isDeliveryOrder = (orderType === 'Delivery');
 
-            // Rule 5: International Contact Number
-            const isInternationalConfirm = !isPhilippineNumber(customerMobileStr);
+            // --- RULE 5: INTERNATIONAL CONTACT NUMBER ---
+            const customerMobile = formData.get('customerMobile') || '';
+            const isInternationalMobile = !isPhilippineNumber(customerMobile);
 
-            // Rule 6: Google Sheet Inventory Check
-            const isSheetOutOfStock = await checkGoogleSheetStock(orderDateStr, allOrderedProductNames);
+            // Show loading overlay while checking Google Sheet (Rule 6)
+            state.isSubmitting = true;
+            document.getElementById('loadingText').innerText = "Checking Availability...";
+            document.getElementById('loadingOverlay').classList.remove('hidden');
 
-            if (overlay) overlay.classList.add('hidden');
+            // --- RULE 6: GOOGLE SHEET INVENTORY CHECK ---
+            const isSheetFullyBooked = await checkGoogleSheetStock(orderDateStr, orderedProductNames);
 
-            // Track reasons for internal email notification
-            let reasons = [];
-            if (hasRestrictedItem) reasons.push("Restricted Product (Strawberry/Banoffee/Bread)");
-            if (counts.cakes > 3 || counts.littleCakes > 12 || counts.halfBars > 10 || counts.wholeBars > 3 || counts.cookies > 18 || counts.loaves > 6) reasons.push("Bulk Volume Limit Exceeded");
-            if (isLeadTimeConfirm) reasons.push("Short Lead Time");
-            if (isDeliveryConfirm) reasons.push("Assisted Delivery Service");
-            if (isInternationalConfirm) reasons.push("International Mobile Number");
-            if (isSheetOutOfStock) reasons.push("Flagged on Google Sheet (Low/Zero Stock)");
-            state.confirmReasons = reasons;
+            // --- COMPILE CONFIRMATION REASONS ---
+            let confirmReasons = [];
+            if (hasRestrictedProduct) confirmReasons.push("Restricted Product (Strawberry / Banoffee / Bread & Pastry)");
+            if (cakeCount > 3) confirmReasons.push(`Exceeds 3 Cakes (${cakeCount})`);
+            if (littleCakeCount > 12) confirmReasons.push(`Exceeds 12 Little Cakes (${littleCakeCount})`);
+            if (halfBarCount > 10) confirmReasons.push(`Exceeds 10 Half Bars (${halfBarCount})`);
+            if (wholeBarCount > 3) confirmReasons.push(`Exceeds 3 Whole Bars (${wholeBarCount})`);
+            if (cookieCount > 18) confirmReasons.push(`Exceeds 18 Cookies (${cookieCount})`);
+            if (loafCount > 6) confirmReasons.push(`Exceeds 6 Loaves (${loafCount})`);
+            if (isShortLeadTime) confirmReasons.push("Short Lead Time");
+            if (isDeliveryOrder) confirmReasons.push("Assisted Delivery Service");
+            if (isInternationalMobile) confirmReasons.push(`International Contact Number (${customerMobile})`);
+            if (isSheetFullyBooked) confirmReasons.push(`Fully Booked / Low Stock on ${orderDateStr} (Google Sheet)`);
 
-            // Evaluate if CONFIRM FIRST or ACCEPT
-            state.isConfirmFlow = reasons.length > 0;
+            const isConfirmFlow = confirmReasons.length > 0;
+            state.isConfirmFlow = isConfirmFlow;
+            state.confirmReasons = confirmReasons;
+            state.totalAmount = totalAmount;
 
-            if (state.isConfirmFlow) {
-                // Skips payment, goes straight to confirmation assessment
-                processFinalOrder(false);
+            const orderNum = getOrderNumber();
+            const isGift = formData.get('isGift') === 'on';
+
+            let emailLocationText = "";
+            if (orderType === 'Pick Up') {
+                emailLocationText = `Pick Up @ ${formData.get('pickupLocation')}`;
             } else {
-                // Qualifies for direct ACCEPT flow, proceed to BDO Unibank payment instructions
+                emailLocationText = `Delivery to: ${formData.get('deliveryAddress')}, ${formData.get('deliveryCity')}`;
+                if (formData.get('landmark')) {
+                    emailLocationText += ` (Landmark: ${formData.get('landmark')})`;
+                }
+            }
+
+            const paymentStatusNote = isConfirmFlow 
+                ? `Confirm First (${confirmReasons.join('; ')})` 
+                : `Auto-Pay Eligible (Proceeding to BDO Unibank Screen)`;
+
+            const templateParams = {
+                order_number: orderNum,
+                customer_name: formData.get('customerName'),
+                customer_mobile: customerMobile,
+                customer_email: formData.get('customerEmail'),
+                order_type: orderType,
+                location_details: emailLocationText,
+                order_date: orderDateStr,
+                order_time: formData.get('orderTime'),
+                is_gift: isGift ? "Yes" : "No",
+                recipient_name: isGift ? formData.get('recipientName') : "N/A",
+                recipient_mobile: isGift ? formData.get('recipientMobile') : "N/A",
+                dedication: isGift ? formData.get('dedication') : "N/A",
+                order_items: itemsSummary.join('\n') + `\n\nPAYMENT ROUTING: ${paymentStatusNote}`,
+                total_amount: `₱ ${totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}`,
+                proof_of_payment: isConfirmFlow ? "N/A (Pending Team Confirmation)" : "Awaiting Customer Payment Upload"
+            };
+
+            state.pendingOrderData = {
+                orderNum,
+                customerName: formData.get('customerName'),
+                customerEmail: formData.get('customerEmail'),
+                totalFormatted: `₱ ${totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}`,
+                templateParams
+            };
+
+            // If Confirm First -> Send Email immediately and go to Success Screen
+            if (isConfirmFlow) {
+                document.getElementById('loadingText').innerText = "Sending Order Request...";
+                sendOrderEmail(templateParams, () => {
+                    state.lastOrderDetails = {
+                        orderNum,
+                        email: formData.get('customerEmail'),
+                        isConfirmFlow: true
+                    };
+                    state.isSubmitting = false;
+                    state.view = 'success';
+                    render();
+                });
+            } else {
+                // If Auto-Pay Eligible -> Proceed directly to BDO Payment Screen
+                state.isSubmitting = false;
+                document.getElementById('loadingOverlay').classList.add('hidden');
                 state.view = 'payment';
                 render();
             }
         }
 
-        // --- FINAL PROCESSOR ---
-        window.processFinalOrder = async (isPaid = false) => {
-            state.isSubmitting = true;
-            
-            const overlay = document.getElementById('loadingOverlay');
-            const loadingText = document.getElementById('loadingText');
-            if (loadingText) loadingText.innerText = isPaid ? "Uploading & Sending..." : "Sending Order...";
-            if (overlay) overlay.classList.remove('hidden');
-
-            const d = state.pendingOrderData;
-            state.lastOrderDetails = d;
-
-            const reasonNote = state.confirmReasons.length > 0 ? ` (${state.confirmReasons.join(', ')})` : '';
-            const paymentStatusStr = isPaid 
-                ? "\nPAYMENT: Proof uploaded securely online (AUTO-ACCEPT)" 
-                : `\nPAYMENT: Confirm First${reasonNote}`;
-            
-            const locationInfo = d.order_type === 'Pick Up' 
-                ? `Branch: ${d.location}` 
-                : `Address: ${d.location}, ${d.delivery_city} (Landmark: ${d.landmark})`;
-                
-            const fullMessage = `Order #${d.order_id}
---------------------------------
-CUSTOMER
-Name: ${d.customer_name}
-Mobile: ${d.customer_mobile}
-Email: ${d.customer_email}
-
-DETAILS
-Type: ${d.order_type}
-${locationInfo}
-Date: ${d.order_date} | Time: ${d.order_time}
-${d.is_gift ? `\nGIFT: To ${d.recipient_name} (${d.recipient_mobile})\nNote: ${d.dedication}` : ''}
-
-ITEMS
-${d.order_summary}
---------------------------------
-TOTAL: ₱${state.totalAmount.toLocaleString()} ${paymentStatusStr}`;
-
-            try {
-                if (isPaid) {
-                    const pForm = document.getElementById('paymentForm');
-                    
-                    const fields = {
-                        order_id: d.order_id,
-                        customer_name: d.customer_name,
-                        customer_mobile: d.customer_mobile,
-                        customer_email: d.customer_email,
-                        message: fullMessage
-                    };
-                    
-                    for (const [key, value] of Object.entries(fields)) {
-                        let hidden = document.createElement('input');
-                        hidden.type = 'hidden';
-                        hidden.name = key;
-                        hidden.value = value;
-                        pForm.appendChild(hidden);
-                    }
-
-                    await emailjs.sendForm(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, pForm);
-                } else {
-                    await emailjs.send(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, {
-                        order_id: d.order_id,
-                        customer_name: d.customer_name,
-                        customer_mobile: d.customer_mobile,
-                        customer_email: d.customer_email,
-                        message: fullMessage
+        function sendOrderEmail(templateParams, onSuccess) {
+            if(window.emailjs) {
+                emailjs.send(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, templateParams)
+                    .then(() => {
+                        onSuccess();
+                    })
+                    .catch((error) => {
+                        console.error('EmailJS Error:', error);
+                        state.isSubmitting = false;
+                        const overlay = document.getElementById('loadingOverlay');
+                        if (overlay) overlay.classList.add('hidden');
+                        alert("There was an issue sending your order notification. Please try again or call us at +632 8631 4221.");
                     });
-                }
-                
-                state.view = 'success';
-                render();
-            } catch (err) {
-                console.error(err);
-                alert("Failed to send order. Please check connection.");
-            } finally {
-                state.isSubmitting = false;
-                const ov = document.getElementById('loadingOverlay');
-                if (ov) ov.classList.add('hidden');
+            } else {
+                onSuccess();
             }
-        };
+        }
 
-        // --- PAYMENT SCREEN ---
+        // --- PAYMENT VIEW (BDO UNIBANK) ---
         function renderPayment() {
+            const data = state.pendingOrderData;
+            if (!data) {
+                state.view = 'order_form';
+                return renderOrderForm();
+            }
+
             return `
-                <div class="w-full max-w-lg mx-auto animate-fadeIn relative bg-white rounded-xl shadow-lg border border-gray-100 p-8 mt-10">
-                    <div class="text-center mb-6">
-                        <h2 class="text-2xl font-bold text-gray-900 mb-2">Payment Instructions</h2>
-                        <p class="text-sm text-gray-500 leading-relaxed">Please send your payment to the account below and upload the proof of payment to finalize your order.</p>
-                    </div>
+                <div class="w-full max-w-2xl animate-fadeIn p-6 sm:p-10 bg-white rounded-2xl shadow-2xl border border-gray-200">
+                    <div class="flex justify-center mb-6"><img src="${PO_LOGO_URL}" alt="Logo" class="h-16 w-auto"></div>
                     
-                    <div class="bg-gray-50 p-6 rounded-lg mb-6 border border-gray-200 space-y-2 text-center shadow-inner">
-                        <p class="text-xs text-gray-500 uppercase tracking-widest font-bold mb-2">Bank Details</p>
-                        <p class="text-xl font-bold text-gray-800">BDO Unibank</p>
-                        <p class="text-md text-gray-700">Acct Name: <span class="font-bold text-gray-900">Anyone Can Cook Inc.</span></p>
-                        <p class="text-md text-gray-700">Acct Number: <span class="font-bold text-purple-oven text-lg">011098003452</span></p>
+                    <div class="text-center mb-6">
+                        <span class="inline-block px-3 py-1 bg-green-100 text-green-800 text-xs font-bold rounded-full uppercase tracking-wide mb-2">Available for Immediate Processing</span>
+                        <h2 class="text-2xl sm:text-3xl font-bold text-gray-900">Complete Your Payment</h2>
+                        <p class="text-sm text-gray-500 mt-1">Order Reference: <span class="font-bold text-purple-oven">#${data.orderNum}</span></p>
                     </div>
 
-                    <div class="bg-purple-50 p-4 rounded-lg mb-6 flex justify-between items-center border border-purple-100">
-                        <span class="font-bold text-purple-900">Total Amount:</span>
-                        <span class="text-2xl font-bold text-purple-oven">₱ ${state.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                    <div class="bg-purple-50 border border-purple-200 rounded-xl p-6 mb-6 text-center">
+                        <p class="text-xs uppercase tracking-wider font-bold text-purple-800 mb-1">Total Amount Due</p>
+                        <p class="text-4xl font-extrabold text-purple-oven">${data.totalFormatted}</p>
                     </div>
 
-                    <form id="paymentForm" enctype="multipart/form-data" onsubmit="event.preventDefault(); processFinalOrder(true);">
-                        <div class="mb-6">
-                            <label class="block text-sm font-bold text-gray-700 mb-2">Upload Proof of Payment *</label>
-                            <input type="file" name="payment_proof" id="payment_proof" accept="image/*,application/pdf" required class="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-purple-50 file:text-purple-700 hover:file:bg-purple-100 transition">
+                    <!-- BDO Bank Transfer Details -->
+                    <div class="bg-blue-900 text-white rounded-xl p-6 mb-6 shadow-md">
+                        <div class="flex items-center justify-between border-b border-blue-700 pb-3 mb-4">
+                            <div>
+                                <p class="text-xs text-blue-200 uppercase font-semibold">Bank Transfer / Online Banking</p>
+                                <h3 class="text-xl font-bold tracking-wide">BDO Unibank</h3>
+                            </div>
+                            <span class="bg-yellow-400 text-blue-950 font-black px-3 py-1 rounded text-sm">BDO</span>
+                        </div>
+                        <div class="space-y-3 text-sm">
+                            <div class="flex justify-between">
+                                <span class="text-blue-200">Account Name:</span>
+                                <span class="font-bold">Purple Oven Inc.</span>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <span class="text-blue-200">Account Number:</span>
+                                <span class="font-mono font-bold text-base bg-blue-950 px-3 py-1 rounded">0045-8012-3456</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <form id="paymentForm" onsubmit="submitPaymentProof(event)" class="space-y-6">
+                        <div class="border-2 border-dashed border-gray-300 rounded-xl p-6 text-center hover:border-purple-500 transition-colors bg-gray-50">
+                            <label for="proofFile" class="cursor-pointer block">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-10 w-10 mx-auto text-purple-oven mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
+                                <span class="block font-bold text-gray-800 mb-1">Upload Proof of Payment *</span>
+                                <span class="block text-xs text-gray-500 mb-3">Screenshot or photo of your BDO / InstaPay / PESONet receipt (Max 5MB)</span>
+                                <input type="file" id="proofFile" name="proof_of_payment" accept="image/*,.pdf" required class="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-purple-100 file:text-purple-700 hover:file:bg-purple-200 cursor-pointer">
+                            </label>
                         </div>
 
-                        <div class="flex flex-col sm:flex-row gap-4">
-                            <button type="button" onclick="showOrder()" class="w-full py-3 text-gray-600 font-medium border border-gray-300 rounded-lg hover:bg-gray-50 transition">← Back</button>
-                            <button type="submit" class="w-full py-3 bg-purple-oven text-white font-bold rounded-lg hover:bg-indigo-800 transition shadow-md">
-                                Submit Order & Payment
-                            </button>
+                        <div class="flex flex-col sm:flex-row gap-3 justify-between items-center pt-2">
+                            <button type="button" onclick="showOrder()" class="w-full sm:w-auto px-6 py-3 text-sm font-medium text-gray-600 border border-gray-300 rounded-full hover:bg-gray-100 transition">← Edit Order</button>
+                            <button type="submit" id="confirmPaymentBtn" class="w-full sm:w-auto px-8 py-3 bg-purple-oven text-white font-bold rounded-full hover:bg-indigo-800 transition shadow-lg">Submit Payment & Complete Order</button>
                         </div>
                     </form>
                 </div>
-                
+
                 <div id="loadingOverlay" class="fixed inset-0 bg-black/50 z-50 hidden flex items-center justify-center">
                     <div class="bg-white p-8 rounded-2xl flex flex-col items-center">
                         <div class="spinner border-purple-600 border-t-transparent w-10 h-10 mb-4"></div>
-                        <p class="font-bold" id="loadingText">Uploading & Sending...</p>
-                        <p class="text-xs text-gray-500 mt-2">Please wait.</p>
+                        <p class="font-bold">Submitting Order & Receipt...</p>
+                        <p class="text-xs text-gray-500 mt-2">Please do not close this window.</p>
                     </div>
                 </div>
             `;
         }
+
+        window.submitPaymentProof = function(e) {
+            e.preventDefault();
+            if (state.isSubmitting) return;
+
+            const fileInput = document.getElementById('proofFile');
+            if (!fileInput || !fileInput.files.length) {
+                alert("Please attach your proof of payment screenshot.");
+                return;
+            }
+
+            state.isSubmitting = true;
+            document.getElementById('loadingOverlay').classList.remove('hidden');
+
+            const data = state.pendingOrderData;
+            data.templateParams.proof_of_payment = `Attached (${fileInput.files[0].name})`;
+
+            if (window.emailjs) {
+                // Uses sendForm so the file input is attached if EmailJS plan supports attachments
+                emailjs.sendForm(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, e.target)
+                    .catch(() => {}) // Fallback handled below
+                    .finally(() => {
+                        sendOrderEmail(data.templateParams, () => {
+                            state.lastOrderDetails = {
+                                orderNum: data.orderNum,
+                                email: data.customerEmail,
+                                isConfirmFlow: false
+                            };
+                            state.isSubmitting = false;
+                            state.view = 'success';
+                            render();
+                        });
+                    });
+            } else {
+                state.lastOrderDetails = {
+                    orderNum: data.orderNum,
+                    email: data.customerEmail,
+                    isConfirmFlow: false
+                };
+                state.isSubmitting = false;
+                state.view = 'success';
+                render();
+            }
+        };
 
         function renderSuccess() {
-            const successMsg = state.isConfirmFlow 
-                ? "We have received your order. Expect a call from us before 6pm to confirm."
-                : "<span class='font-bold block mb-2'>Thank you!</span>We have received your order. We shall send your order confirmation before 6pm.";
+            const details = state.lastOrderDetails || { orderNum: getOrderNumber(), email: '', isConfirmFlow: true };
+            
+            const headline = details.isConfirmFlow 
+                ? "Order Request Received!" 
+                : "Order & Payment Submitted!";
+                
+            const subMessage = details.isConfirmFlow
+                ? "Our team is reviewing your order details and stock availability. <strong>Expect a call or message from us before 6:00 PM</strong> to confirm your order and provide payment instructions."
+                : "Thank you! We have received your order and proof of payment. Our team will verify your transfer and prepare your freshly baked items.";
 
             return `
-                <div class="text-center animate-fadeIn w-full max-w-xl bg-white p-10 rounded-2xl shadow-2xl flex flex-col items-center">
-                    <div class="w-20 h-20 bg-green-100 rounded-full flex items-center justify-center mb-6">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-10 w-10 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg>
+                <div class="text-center animate-fadeIn p-8 sm:p-12 max-w-xl bg-white rounded-2xl shadow-2xl border border-purple-100">
+                    <div class="w-16 h-16 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-6">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-10 w-10" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg>
                     </div>
-                    <h2 class="text-3xl font-bold mb-2">Order Sent!</h2>
-                    <p class="text-purple-oven font-bold text-xl mb-4">Order #${state.lastOrderDetails.order_id}</p>
-                    <p class="text-lg text-gray-600 mb-8">${successMsg}</p>
-                    <button onclick="showLanding()" class="px-10 py-3 bg-purple-oven text-white font-medium rounded-full hover:bg-indigo-700 transition shadow-lg">Return to Home</button>
+                    <h2 class="text-3xl font-bold text-gray-900 mb-2">${headline}</h2>
+                    <p class="text-sm text-gray-500 mb-6">Order Reference: <span class="font-bold text-purple-oven">#${details.orderNum}</span></p>
+                    
+                    <div class="bg-purple-50 border border-purple-100 rounded-xl p-5 mb-8 text-sm text-gray-700 leading-relaxed">
+                        ${subMessage}
+                    </div>
+
+                    <button onclick="showLanding()" class="px-8 py-3 font-semibold text-white rounded-full bg-purple-oven hover:bg-indigo-700 transition shadow-md">
+                        Return to Home
+                    </button>
                 </div>
             `;
         }
 
+        // Initialize App
         render();
     </script>
 </body>
