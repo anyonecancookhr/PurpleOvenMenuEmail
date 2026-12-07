@@ -170,7 +170,7 @@
             return `${year}${month}${day}-${hours}${minutes}${seconds}${ms}`;
         }
 
-        // --- ASSORTED POOLS DEFINITION WITH NEW PRICES ---
+        // --- ASSORTED POOLS DEFINITION ---
         const assortedPool = [
             { name: "Little Carrot Cake", price: 220 },
             { name: "Chocolate Lava Cake", price: 220 },
@@ -189,7 +189,7 @@
             { name: "Oatmeal Raisin Cookie", price: 105 }
         ];
 
-        // --- MENU DATA WITH UPDATED PRICES & ORIGINAL GROUPINGS ---
+        // --- MENU DATA ---
         const purpleOvenMenuData = [
             {
                 category: "Cakes",
@@ -310,9 +310,26 @@
             }
         ];
 
+        // Dec 19 - Dec 31 Limited Time Offer items for Little Cakes and Pies (Sets of 6 only for LCC, Lava, LPP; Assorted Box hidden)
+        const holidayLittleCakesItems = [
+            { name: "Little Carrot Cake - box of 6", price: 1320 },
+            { name: "Chocolate Lava Cake - box of 6", price: 1320 },
+            { name: "Little Pecan Pie - box of 6", price: 1500 }
+        ];
+
         const pickUpLocations = ['Pasig - Portico', 'Makati - San Antonio Plaza Arcade', 'Makati - Legaspi Street', 'Makati - Sacred Heart Street', 'Quezon City - Temple Drive', 'Quezon City - Scout Rallos', 'Alabang - Alabang Town Center', 'San Juan - Santolan Town Plaza', 'Laguna - Santa Rosa'];
         
         const timeSlots = ['9 AM', '10 AM', '11 AM', '12 PM', '1 PM', '2 PM', '3 PM', '4 PM', '5 PM', '6 PM', '7 PM'];
+
+        // Helper: Check if selected order date falls within Dec 19 - Dec 31
+        function isHolidayLimitedOfferDate(dateStr) {
+            if (!dateStr) return false;
+            const parts = dateStr.split('-');
+            if (parts.length !== 3) return false;
+            const month = parseInt(parts[1], 10);
+            const day = parseInt(parts[2], 10);
+            return month === 12 && day >= 19 && day <= 31;
+        }
 
         // --- App Loop ---
         function render() {
@@ -549,6 +566,8 @@
                     const datePickerInput = document.getElementById('datePicker');
                     if (isD && datePickerInput.value.includes('-05-10') && datePickerInput._flatpickr) {
                         datePickerInput._flatpickr.clear();
+                        renderMenuHTML("");
+                        calculateTotal();
                     }
                 };
             });
@@ -561,16 +580,25 @@
                 };
             }
 
-            renderMenuHTML();
+            renderMenuHTML("");
             initDatePicker();
             form.onsubmit = submitOrder;
         }
 
-        function renderMenuHTML() {
+        function renderMenuHTML(selectedDateStr = "") {
+            const isHolidayOffer = isHolidayLimitedOfferDate(selectedDateStr);
+            
+            // Preserve open state of accordions if re-rendering on date change
+            const openCategories = new Set();
+            const openSubCategories = new Set();
+            document.querySelectorAll('#itemSelection > div > details[open] h3').forEach(h => openCategories.add(h.innerText.trim()));
+            document.querySelectorAll('#itemSelection details.group\\/sub[open] h4').forEach(h => openSubCategories.add(h.innerText.trim()));
+
             let menuHtml = '';
             purpleOvenMenuData.forEach((cat, ci) => {
+                const isCatOpen = openCategories.has(cat.category) ? 'open' : '';
                 menuHtml += `<div class="mb-4 border border-gray-200 rounded-lg overflow-hidden">
-                    <details class="group">
+                    <details class="group" ${isCatOpen}>
                         <summary class="flex justify-between items-center cursor-pointer p-4 bg-gray-50 hover:bg-purple-50 transition-colors">
                             <h3 class="text-lg font-bold text-purple-oven">${cat.category}</h3>
                             <span class="summary-icon text-purple-oven transform transition-transform duration-300">▼</span>
@@ -585,6 +613,19 @@
                 }
 
                 cat.subCategories.forEach((sub, si) => {
+                    // Swap Little Cakes and Pies items if selected date is Dec 19 - Dec 31
+                    let itemsToRender = sub.items;
+                    let holidayBannerHtml = '';
+
+                    if (sub.name === "Little Cakes and Pies" && isHolidayOffer) {
+                        itemsToRender = holidayLittleCakesItems;
+                        holidayBannerHtml = `
+                            <div class="text-xs text-purple-800 bg-purple-50 p-3 rounded-md border border-purple-200 my-2">
+                                <strong>Holiday Menu Notice (Dec 19 – Dec 31):</strong> Little Carrot Cake, Chocolate Lava Cake, and Little Pecan Pie are available exclusively in <strong>boxes of 6</strong>. Little Banoffee Pie, Little Apple Crumb Pie, and Assorted Boxes are temporarily unavailable during these dates.
+                            </div>
+                        `;
+                    }
+
                     const renderItems = (items) => items.map((item, ii) => {
                         const id = `item_${ci}_${si}_${ii}`;
                         const isAssorted = !!item.type && item.type.startsWith("assorted");
@@ -648,18 +689,20 @@
                     }).join('');
 
                     if (sub.name) {
+                        const isSubOpen = openSubCategories.has(sub.name) ? 'open' : '';
                         menuHtml += `
-                        <details class="group/sub mb-2 last:mb-0 bg-white border border-gray-200 rounded-lg overflow-hidden">
+                        <details class="group/sub mb-2 last:mb-0 bg-white border border-gray-200 rounded-lg overflow-hidden" ${isSubOpen}>
                             <summary class="flex items-center cursor-pointer p-3 bg-gray-50/50 hover:bg-gray-100 transition-colors select-none">
                                 <svg class="w-4 h-4 text-gray-400 mr-2 transform group-open/sub:rotate-90 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
                                 <h4 class="text-sm font-bold text-gray-700">${sub.name}</h4>
                             </summary>
                             <div class="px-3 pb-2 pt-0 border-t border-gray-100">
-                                ${renderItems(sub.items)}
+                                ${holidayBannerHtml}
+                                ${renderItems(itemsToRender)}
                             </div>
                         </details>`;
                     } else {
-                        menuHtml += `<div class="bg-white rounded-lg border border-gray-200 p-2">${renderItems(sub.items)}</div>`;
+                        menuHtml += `<div class="bg-white rounded-lg border border-gray-200 p-2">${renderItems(itemsToRender)}</div>`;
                     }
                 });
                 menuHtml += `</div></details></div>`;
@@ -812,6 +855,30 @@
             return false;
         }
 
+        function isDateDisabled(date, hkTime, orderType) {
+            // 1. Closed Store Holidays (Dec 25, Jan 1, Maundy Thursday, Good Friday)
+            if (isClosedDay(date)) return true;
+            
+            // 2. Christmas Eve (Dec 24): Automatically blocks out if ordered on Dec 23 at or after 12:00 PM (noon)
+            if (date.getMonth() === 11 && date.getDate() === 24) {
+                if (hkTime.getMonth() === 11 && hkTime.getDate() === 23 && hkTime.getHours() >= 12) return true;
+                if (hkTime.getMonth() === 11 && hkTime.getDate() >= 24) return true;
+            }
+
+            // 3. New Year's Eve (Dec 31): Automatically blocks out if ordered on Dec 30 at or after 12:00 PM (noon)
+            if (date.getMonth() === 11 && date.getDate() === 31) {
+                if (hkTime.getMonth() === 11 && hkTime.getDate() === 30 && hkTime.getHours() >= 12) return true;
+                if (hkTime.getMonth() === 11 && hkTime.getDate() >= 31) return true;
+            }
+
+            // 4. Mother's Day (May 10) Delivery Restriction
+            if (orderType === 'Delivery' && date.getMonth() === 4 && date.getDate() === 10) {
+                return true;
+            }
+
+            return false;
+        }
+
         function initDatePicker() {
             const now = new Date();
             const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
@@ -833,27 +900,19 @@
                 pTime.setHours(9, 0, 0, 0); 
             }
 
-            let minDateObj = new Date(pTime);
+            // Start from tomorrow (base minimum lead time)
+            let minDateObj = new Date(pTime.getFullYear(), pTime.getMonth(), pTime.getDate() + 1);
             
-            // SMART DEADLINE LOGIC: 
-            // Before 3 PM -> tomorrow
-            // After 3 PM -> day after tomorrow
-            if (hkTime.getHours() < 15) {
+            // Advance past any disabled/closed dates first (e.g. if tomorrow is Dec 24 after Dec 23 12PM, or Dec 25, Dec 31, Jan 1, Maundy Thursday, Good Friday)
+            while (isDateDisabled(minDateObj, hkTime, orderType)) {
                 minDateObj.setDate(minDateObj.getDate() + 1);
-            } else {
-                minDateObj.setDate(minDateObj.getDate() + 2);
             }
 
-            while (isClosedDay(minDateObj)) {
+            // If ordered AT OR AFTER 3:00 PM (15:00), skip one additional open business day
+            if (hkTime.getHours() >= 15) {
                 minDateObj.setDate(minDateObj.getDate() + 1);
-            }
-            
-            if (minDateObj.getMonth() === 11 && minDateObj.getDate() === 24) {
-                if (hkTime.getMonth() === 11 && hkTime.getDate() === 23 && hkTime.getHours() >= 12) {
-                    minDateObj.setDate(minDateObj.getDate() + 2); 
-                    while (isClosedDay(minDateObj)) {
-                        minDateObj.setDate(minDateObj.getDate() + 1);
-                    }
+                while (isDateDisabled(minDateObj, hkTime, orderType)) {
+                    minDateObj.setDate(minDateObj.getDate() + 1);
                 }
             }
 
@@ -862,44 +921,40 @@
             const minDay = String(minDateObj.getDate()).padStart(2, '0');
             const minDateStr = `${minYear}-${minMonth}-${minDay}`;
 
+            let previousHolidayState = isHolidayLimitedOfferDate(document.getElementById('datePicker').value);
+
             flatpickr("#datePicker", { 
                 minDate: minDateStr, 
                 dateFormat: "Y-m-d",
                 disable: [
                     function(date) {
-                        if (isClosedDay(date)) return true;
-                        
-                        if (date.getMonth() === 11 && date.getDate() === 24) {
-                            if (hkTime.getMonth() === 11 && hkTime.getDate() === 23 && hkTime.getHours() >= 12) return true;
-                            if (hkTime.getMonth() === 11 && hkTime.getDate() >= 24) return true;
-                        }
-
-                        if (orderType === 'Delivery' && date.getMonth() === 4 && date.getDate() === 10) {
-                            return true;
-                        }
-
-                        return false;
+                        return isDateDisabled(date, hkTime, orderType);
                     }
-                ]
+                ],
+                onChange: function(selectedDates, dateStr) {
+                    const currentHolidayState = isHolidayLimitedOfferDate(dateStr);
+                    if (currentHolidayState !== previousHolidayState) {
+                        previousHolidayState = currentHolidayState;
+                        renderMenuHTML(dateStr);
+                        calculateTotal();
+                    }
+                }
             });
         }
 
         // --- RULE 5: PHILIPPINE MOBILE VALIDATOR ---
         function isPhilippineNumber(phone) {
-            // Strip spaces, dashes, parentheses
             const cleaned = phone.replace(/[\s\-\(\)]/g, '');
-            // Matches 09XXXXXXXXX (11 digits) or +639XXXXXXXXX / 639XXXXXXXXX (12-13 chars)
             return /^(09\d{9}|(\+?63)9\d{9})$/.test(cleaned);
         }
 
         // --- RULE 6: GOOGLE SHEET INVENTORY CHECK ---
         async function checkGoogleSheetStock(targetDate, orderedItemsList) {
             if (!INVENTORY_SHEET_CSV_URL || INVENTORY_SHEET_CSV_URL.trim() === "") {
-                return false; // No sheet configured yet, allow auto-pay
+                return false;
             }
 
             try {
-                // Add cache-buster timestamp so we always get the latest sheet edits
                 const url = INVENTORY_SHEET_CSV_URL + (INVENTORY_SHEET_CSV_URL.includes('?') ? '&' : '?') + 't=' + Date.now();
                 const response = await fetch(url);
                 if (!response.ok) return false;
@@ -907,12 +962,10 @@
                 const csvText = await response.text();
                 const lines = csvText.split(/\r?\n/);
                 
-                // Expected columns: Date | Product Name | Status (Available / Confirm First)
                 for (let i = 1; i < lines.length; i++) {
                     const line = lines[i].trim();
                     if (!line) continue;
                     
-                    // Basic CSV split handling quotes if present
                     const cols = line.split(',').map(c => c.replace(/^"|"$/g, '').trim());
                     if (cols.length < 3) continue;
 
@@ -920,21 +973,17 @@
                     const rowProduct = cols[1].toLowerCase();
                     const rowStatus = cols[2].toLowerCase();
 
-                    // Check if date matches
                     if (rowDate === targetDate) {
-                        // Explicitly allow if marked "Available"
                         if (rowStatus === 'available') {
                             continue;
                         }
 
-                        // Strictly trigger Confirm First ONLY if marked "Confirm First"
                         if (rowStatus === 'confirm first') {
-                            // Check if any ordered item (or assorted sub-item) matches this product
                             const hasMatch = orderedItemsList.some(orderedItem => 
                                 orderedItem.toLowerCase() === rowProduct
                             );
                             if (hasMatch) {
-                                return true; // Trigger Confirm First!
+                                return true;
                             }
                         }
                     }
@@ -959,7 +1008,7 @@
             }
 
             let itemsSummary = [];
-            let orderedProductNames = []; // Used for Rule 6 Google Sheet check
+            let orderedProductNames = [];
             let totalAmount = 0;
             let validationError = false;
 
@@ -971,6 +1020,8 @@
             let wholeBarCount = 0;
             let cookieCount = 0;
             let loafCount = 0;
+            let snackPackCount = 0;
+            let ecoBagCount = 0;
 
             checkedItems.forEach(cb => {
                 if (validationError) return;
@@ -995,6 +1046,7 @@
                     name.includes("Strawberries and Cream") ||
                     name.includes("Banoffee Pie") ||
                     name.includes("Little Banoffee Pie") ||
+                    name.includes("Mango Walnut Torte") ||
                     cat === "Bread and Pastries"
                 ) {
                     hasRestrictedProduct = true;
@@ -1018,6 +1070,10 @@
                     else cookieCount += qty;
                 } else if (cat === "Loaves") {
                     loafCount += qty;
+                } else if (cat === "Snack Packs") {
+                    snackPackCount += qty;
+                } else if (cat === "Reusable Bag") {
+                    ecoBagCount += qty;
                 }
 
                 let details = '';
@@ -1038,7 +1094,6 @@
                         selectedNames.push(parts[0]);
                         assortedTotal += parseFloat(parts[1]);
                         orderedProductNames.push(parts[0]);
-                        // Check if any assorted selection is a restricted product
                         if (parts[0].includes("Little Banoffee Pie")) {
                             hasRestrictedProduct = true;
                         }
@@ -1081,7 +1136,6 @@
             const customerMobile = formData.get('customerMobile') || '';
             const isInternationalMobile = !isPhilippineNumber(customerMobile);
 
-            // Show loading overlay while checking Google Sheet (Rule 6)
             state.isSubmitting = true;
             document.getElementById('loadingText').innerText = "Checking Availability...";
             document.getElementById('loadingOverlay').classList.remove('hidden');
@@ -1091,13 +1145,15 @@
 
             // --- COMPILE CONFIRMATION REASONS ---
             let confirmReasons = [];
-            if (hasRestrictedProduct) confirmReasons.push("Restricted Product (Strawberry / Banoffee / Bread & Pastry)");
+            if (hasRestrictedProduct) confirmReasons.push("Restricted Product (Strawberry / Banoffee / Mango Walnut Torte / Bread & Pastry)");
             if (cakeCount > 3) confirmReasons.push(`Exceeds 3 Cakes (${cakeCount})`);
             if (littleCakeCount > 12) confirmReasons.push(`Exceeds 12 Little Cakes (${littleCakeCount})`);
             if (halfBarCount > 10) confirmReasons.push(`Exceeds 10 Half Bars (${halfBarCount})`);
             if (wholeBarCount > 3) confirmReasons.push(`Exceeds 3 Whole Bars (${wholeBarCount})`);
             if (cookieCount > 18) confirmReasons.push(`Exceeds 18 Cookies (${cookieCount})`);
             if (loafCount > 6) confirmReasons.push(`Exceeds 6 Loaves (${loafCount})`);
+            if (snackPackCount > 10) confirmReasons.push(`Exceeds 10 Snack Packs (${snackPackCount})`);
+            if (ecoBagCount > 50) confirmReasons.push(`Exceeds 50 Eco Bags (${ecoBagCount})`);
             if (isShortLeadTime) confirmReasons.push("Short Lead Time");
             if (isDeliveryOrder) confirmReasons.push("Assisted Delivery Service");
             if (isInternationalMobile) confirmReasons.push(`International Contact Number (${customerMobile})`);
@@ -1151,7 +1207,6 @@
                 templateParams
             };
 
-            // If Confirm First -> Send Email immediately and go to Success Screen
             if (isConfirmFlow) {
                 document.getElementById('loadingText').innerText = "Sending Order Request...";
                 sendOrderEmail(templateParams, () => {
@@ -1165,7 +1220,6 @@
                     render();
                 });
             } else {
-                // If Auto-Pay Eligible -> Proceed directly to BDO Payment Screen
                 state.isSubmitting = false;
                 document.getElementById('loadingOverlay').classList.add('hidden');
                 state.view = 'payment';
@@ -1279,9 +1333,8 @@
             data.templateParams.proof_of_payment = `Attached (${fileInput.files[0].name})`;
 
             if (window.emailjs) {
-                // Uses sendForm so the file input is attached if EmailJS plan supports attachments
                 emailjs.sendForm(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, e.target)
-                    .catch(() => {}) // Fallback handled below
+                    .catch(() => {})
                     .finally(() => {
                         sendOrderEmail(data.templateParams, () => {
                             state.lastOrderDetails = {
