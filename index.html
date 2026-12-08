@@ -320,6 +320,7 @@
         const pickUpLocations = ['Pasig - Portico', 'Makati - San Antonio Plaza Arcade', 'Makati - Legaspi Street', 'Makati - Sacred Heart Street', 'Quezon City - Temple Drive', 'Quezon City - Scout Rallos', 'Alabang - Alabang Town Center', 'San Juan - Santolan Town Plaza', 'Laguna - Santa Rosa'];
         
         const timeSlots = ['9 AM', '10 AM', '11 AM', '12 PM', '1 PM', '2 PM', '3 PM', '4 PM', '5 PM', '6 PM', '7 PM'];
+        const eveTimeSlots = ['9 AM', '10 AM', '11 AM', '12 PM', '1 PM', '2 PM', '3 PM', '4 PM'];
 
         // Helper: Check if selected order date falls within Dec 19 - Dec 31
         function isHolidayLimitedOfferDate(dateStr) {
@@ -329,6 +330,16 @@
             const month = parseInt(parts[1], 10);
             const day = parseInt(parts[2], 10);
             return month === 12 && day >= 19 && day <= 31;
+        }
+
+        // Helper: Check if selected order date is Dec 24 or Dec 31 (4 PM latest time slot)
+        function isEveEarlyCloseDate(dateStr) {
+            if (!dateStr) return false;
+            const parts = dateStr.split('-');
+            if (parts.length !== 3) return false;
+            const month = parseInt(parts[1], 10);
+            const day = parseInt(parts[2], 10);
+            return month === 12 && (day === 24 || day === 31);
         }
 
         // --- App Loop ---
@@ -467,9 +478,23 @@
                                         <input type="text" id="datePicker" name="orderDate" placeholder="Date *" required class="w-full p-3 border rounded-lg bg-white">
                                         <p class="text-[11px] text-gray-500 mt-1.5 ml-1 leading-tight">* Blocked dates indicate store holidays or fully booked slots.</p>
                                     </div>
-                                    <select name="orderTime" id="timeSelect" required class="w-full p-3 border rounded-lg">
-                                        <option value="" disabled selected>Time...</option>
-                                    </select>
+                                    <div>
+                                        <select name="orderTime" id="timeSelect" required class="w-full p-3 border rounded-lg bg-white">
+                                            <option value="" disabled selected>Time...</option>
+                                            <option value="9 AM">9 AM</option>
+                                            <option value="10 AM">10 AM</option>
+                                            <option value="11 AM">11 AM</option>
+                                            <option value="12 PM">12 PM</option>
+                                            <option value="1 PM">1 PM</option>
+                                            <option value="2 PM">2 PM</option>
+                                            <option value="3 PM">3 PM</option>
+                                            <option value="4 PM">4 PM</option>
+                                            <option value="5 PM">5 PM</option>
+                                            <option value="6 PM">6 PM</option>
+                                            <option value="7 PM">7 PM</option>
+                                        </select>
+                                        <p id="eveTimeNotice" class="hidden text-[11px] text-purple-700 font-medium mt-1.5 ml-1 leading-tight">* Latest pick-up/delivery time on Dec 24 & Dec 31 is 4:00 PM.</p>
+                                    </div>
                                 </div>
                             </div>
                             
@@ -520,6 +545,32 @@
             initFormEvents();
         }
 
+        function updateTimeSlots() {
+            const timeSelect = document.getElementById('timeSelect');
+            const datePickerInput = document.getElementById('datePicker');
+            const eveNotice = document.getElementById('eveTimeNotice');
+            if (!timeSelect) return;
+
+            const selectedDateStr = datePickerInput ? datePickerInput.value : '';
+            const isEve = isEveEarlyCloseDate(selectedDateStr);
+            const activeSlots = isEve ? eveTimeSlots : timeSlots;
+
+            if (eveNotice) {
+                eveNotice.classList.toggle('hidden', !isEve);
+            }
+
+            const currentVal = timeSelect.value;
+            let optionsHtml = `<option value="" disabled ${currentVal && activeSlots.includes(currentVal) ? '' : 'selected'}>Time...</option>`;
+            activeSlots.forEach(t => {
+                optionsHtml += `<option value="${t}" ${currentVal === t ? 'selected' : ''}>${t}</option>`;
+            });
+            timeSelect.innerHTML = optionsHtml;
+            
+            if (currentVal && !activeSlots.includes(currentVal)) {
+                timeSelect.value = "";
+            }
+        }
+
         function initFormEvents() {
             const form = document.getElementById('orderForm');
             const pickup = document.getElementById('pickupSelect');
@@ -531,15 +582,21 @@
             const giftFields = document.getElementById('giftFields');
             const timeSelect = document.getElementById('timeSelect');
 
-            function updateTimeSlots() {
-                const currentVal = timeSelect.value;
-                timeSelect.innerHTML = `<option value="" disabled ${currentVal ? '' : 'selected'}>Time...</option>` + 
-                    timeSlots.map(t => `<option value="${t}" ${currentVal === t ? 'selected' : ''}>${t}</option>`).join('');
-                
-                if (currentVal && !timeSlots.includes(currentVal)) {
-                    timeSelect.value = "";
-                }
+            pickup.addEventListener('change', updateTimeSlots);
+            if (timeSelect) {
+                timeSelect.addEventListener('focus', updateTimeSlots);
             }
+        }
+
+        function initFormEvents() {
+            const form = document.getElementById('orderForm');
+            const pickup = document.getElementById('pickupSelect');
+            const deliveryFields = document.getElementById('deliveryFields');
+            const deliveryCity = document.getElementById('deliveryCity');
+            const deliveryInput = document.getElementById('deliveryInput');
+            const giftContainer = document.getElementById('giftContainer');
+            const giftToggle = document.getElementById('giftToggle');
+            const giftFields = document.getElementById('giftFields');
 
             pickup.addEventListener('change', updateTimeSlots);
 
@@ -566,6 +623,7 @@
                     const datePickerInput = document.getElementById('datePicker');
                     if (isD && datePickerInput.value.includes('-05-10') && datePickerInput._flatpickr) {
                         datePickerInput._flatpickr.clear();
+                        updateTimeSlots();
                         renderMenuHTML("");
                         calculateTotal();
                     }
@@ -580,6 +638,7 @@
                 };
             }
 
+            updateTimeSlots();
             renderMenuHTML("");
             initDatePicker();
             form.onsubmit = submitOrder;
@@ -903,7 +962,7 @@
             // Start from tomorrow (base minimum lead time)
             let minDateObj = new Date(pTime.getFullYear(), pTime.getMonth(), pTime.getDate() + 1);
             
-            // Advance past any disabled/closed dates first (e.g. if tomorrow is Dec 24 after Dec 23 12PM, or Dec 25, Dec 31, Jan 1, Maundy Thursday, Good Friday)
+            // Advance past any disabled/closed dates first
             while (isDateDisabled(minDateObj, hkTime, orderType)) {
                 minDateObj.setDate(minDateObj.getDate() + 1);
             }
@@ -932,6 +991,7 @@
                     }
                 ],
                 onChange: function(selectedDates, dateStr) {
+                    updateTimeSlots();
                     const currentHolidayState = isHolidayLimitedOfferDate(dateStr);
                     if (currentHolidayState !== previousHolidayState) {
                         previousHolidayState = currentHolidayState;
@@ -948,19 +1008,37 @@
             return /^(09\d{9}|(\+?63)9\d{9})$/.test(cleaned);
         }
 
+        // Helper: Normalize dates from Google Sheets (handles YYYY-MM-DD, YYYY/MM/DD, MM/DD/YYYY)
+        function normalizeSheetDate(rawDate) {
+            if (!rawDate) return "";
+            const clean = rawDate.trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+            if (/^\d{4}\/\d{2}\/\d{2}$/.test(clean)) return clean.replace(/\//g, '-');
+            const mdy = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+            if (mdy) {
+                return `${mdy[3]}-${mdy[1].padStart(2, '0')}-${mdy[2].padStart(2, '0')}`;
+            }
+            return clean;
+        }
+
         // --- RULE 6: GOOGLE SHEET INVENTORY CHECK ---
         async function checkGoogleSheetStock(targetDate, orderedItemsList) {
             if (!INVENTORY_SHEET_CSV_URL || INVENTORY_SHEET_CSV_URL.trim() === "") {
+                console.warn("[Inventory Sheet] Skipped: INVENTORY_SHEET_CSV_URL is currently empty in index.html!");
                 return false;
             }
 
             try {
                 const url = INVENTORY_SHEET_CSV_URL + (INVENTORY_SHEET_CSV_URL.includes('?') ? '&' : '?') + 't=' + Date.now();
                 const response = await fetch(url);
-                if (!response.ok) return false;
+                if (!response.ok) {
+                    console.error("[Inventory Sheet] Failed to fetch CSV. HTTP Status:", response.status);
+                    return false;
+                }
                 
                 const csvText = await response.text();
                 const lines = csvText.split(/\r?\n/);
+                console.log(`[Inventory Sheet] Checking targetDate="${targetDate}" for items:`, orderedItemsList);
                 
                 for (let i = 1; i < lines.length; i++) {
                     const line = lines[i].trim();
@@ -969,9 +1047,11 @@
                     const cols = line.split(',').map(c => c.replace(/^"|"$/g, '').trim());
                     if (cols.length < 3) continue;
 
-                    const rowDate = cols[0];
+                    const rowDate = normalizeSheetDate(cols[0]);
                     const rowProduct = cols[1].toLowerCase();
                     const rowStatus = cols[2].toLowerCase();
+
+                    console.log(`[Inventory Sheet] Row ${i}: Date="${rowDate}", Product="${rowProduct}", Status="${rowStatus}"`);
 
                     if (rowDate === targetDate) {
                         if (rowStatus === 'available') {
@@ -979,10 +1059,14 @@
                         }
 
                         if (rowStatus === 'confirm first') {
-                            const hasMatch = orderedItemsList.some(orderedItem => 
-                                orderedItem.toLowerCase() === rowProduct
-                            );
+                            const hasMatch = orderedItemsList.some(orderedItem => {
+                                const orderedLower = orderedItem.toLowerCase();
+                                return orderedLower === rowProduct || 
+                                       orderedLower.includes(rowProduct) || 
+                                       rowProduct.includes(orderedLower);
+                            });
                             if (hasMatch) {
+                                console.log(`[Inventory Sheet MATCH!] Routing to Confirm First for "${rowProduct}" on ${targetDate}`);
                                 return true;
                             }
                         }
@@ -1280,7 +1364,7 @@
                         <div class="space-y-3 text-sm">
                             <div class="flex justify-between">
                                 <span class="text-blue-200">Account Name:</span>
-                                <span class="font-bold">Purple Oven Inc.</span>
+                                <span class="font-bold">Anyone Can Cook Inc</span>
                             </div>
                             <div class="flex justify-between items-center">
                                 <span class="text-blue-200">Account Number:</span>
