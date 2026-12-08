@@ -1374,6 +1374,7 @@
                     </div>
 
                     <form id="paymentForm" onsubmit="submitPaymentProof(event)" class="space-y-6">
+                        <div id="hiddenOrderInputs"></div>
                         <div class="border-2 border-dashed border-gray-300 rounded-xl p-6 text-center hover:border-purple-500 transition-colors bg-gray-50">
                             <label for="proofFile" class="cursor-pointer block">
                                 <svg xmlns="http://www.w3.org/2000/svg" class="h-10 w-10 mx-auto text-purple-oven mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
@@ -1416,22 +1417,20 @@
             const data = state.pendingOrderData;
             data.templateParams.proof_of_payment = `Attached (${fileInput.files[0].name})`;
 
-            if (window.emailjs) {
-                emailjs.sendForm(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, e.target)
-                    .catch(() => {})
-                    .finally(() => {
-                        sendOrderEmail(data.templateParams, () => {
-                            state.lastOrderDetails = {
-                                orderNum: data.orderNum,
-                                email: data.customerEmail,
-                                isConfirmFlow: false
-                            };
-                            state.isSubmitting = false;
-                            state.view = 'success';
-                            render();
-                        });
-                    });
-            } else {
+            // Inject all order fields as hidden inputs so sendForm sends ONE complete email with both text & attachment
+            const hiddenContainer = document.getElementById('hiddenOrderInputs');
+            if (hiddenContainer) {
+                hiddenContainer.innerHTML = '';
+                Object.entries(data.templateParams).forEach(([key, val]) => {
+                    const input = document.createElement('input');
+                    input.type = 'hidden';
+                    input.name = key;
+                    input.value = val || '';
+                    hiddenContainer.appendChild(input);
+                });
+            }
+
+            const onComplete = () => {
                 state.lastOrderDetails = {
                     orderNum: data.orderNum,
                     email: data.customerEmail,
@@ -1440,6 +1439,19 @@
                 state.isSubmitting = false;
                 state.view = 'success';
                 render();
+            };
+
+            if (window.emailjs) {
+                emailjs.sendForm(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, e.target)
+                    .then(() => {
+                        onComplete();
+                    })
+                    .catch((err) => {
+                        console.warn('sendForm with attachment failed (likely >50KB on free plan), falling back to text email:', err);
+                        sendOrderEmail(data.templateParams, onComplete);
+                    });
+            } else {
+                onComplete();
             }
         };
 
