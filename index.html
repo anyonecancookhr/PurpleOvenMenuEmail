@@ -1392,7 +1392,6 @@
                     </div>
 
                     <form id="paymentForm" onsubmit="submitPaymentProof(event)" class="space-y-6">
-                        <div id="hiddenOrderInputs"></div>
                         <div class="border-2 border-dashed border-gray-300 rounded-xl p-6 text-center hover:border-purple-500 transition-colors bg-gray-50">
                             <label for="proofFile" class="cursor-pointer block">
                                 <svg xmlns="http://www.w3.org/2000/svg" class="h-10 w-10 mx-auto text-purple-oven mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
@@ -1419,11 +1418,11 @@
             `;
         }
 
-        // Helper: Compress receipt image cleanly under ~500KB so EmailJS Personal plan attaches crisp receipts
+        // Helper: Compress receipt image cleanly under ~500KB and return { name, base64, dataUrl }
         function compressReceiptImage(file, maxBytes = 500000) {
-            return new Promise((resolve) => {
+            return new Promise((resolve, reject) => {
                 if (!file || !file.type.startsWith('image/')) {
-                    resolve(file);
+                    reject(new Error("Invalid image file"));
                     return;
                 }
                 const reader = new FileReader();
@@ -1449,27 +1448,19 @@
                         ctx.drawImage(img, 0, 0, width, height);
 
                         let quality = 0.85;
-                        const tryExport = () => {
-                            canvas.toBlob((blob) => {
-                                if (!blob) {
-                                    resolve(file);
-                                    return;
-                                }
-                                if (blob.size <= maxBytes || quality <= 0.3) {
-                                    const compressedFile = new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' });
-                                    resolve(compressedFile);
-                                } else {
-                                    quality -= 0.15;
-                                    tryExport();
-                                }
-                            }, 'image/jpeg', quality);
-                        };
-                        tryExport();
+                        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+                        while (dataUrl.length * 0.75 > maxBytes && quality > 0.3) {
+                            quality -= 0.15;
+                            dataUrl = canvas.toDataURL('image/jpeg', quality);
+                        }
+                        const cleanName = file.name.replace(/\.[^.]+$/, '.jpg');
+                        const base64Only = dataUrl.split(',')[1];
+                        resolve({ name: cleanName, base64: base64Only, dataUrl });
                     };
-                    img.onerror = () => resolve(file);
+                    img.onerror = () => reject(new Error("Could not load image"));
                     img.src = event.target.result;
                 };
-                reader.onerror = () => resolve(file);
+                reader.onerror = () => reject(new Error("Could not read file"));
                 reader.readAsDataURL(file);
             });
         }
@@ -1487,61 +1478,37 @@
             state.isSubmitting = true;
             document.getElementById('loadingOverlay').classList.remove('hidden');
 
-            // Optimize image cleanly under 500KB so EmailJS Personal plan attaches crisp receipts
-            const originalFile = fileInput.files[0];
-            const compressedFile = await compressReceiptImage(originalFile, 500000);
             try {
-                const dt = new DataTransfer();
-                dt.items.add(compressedFile);
-                fileInput.files = dt.files;
-            } catch (err) {
-                console.warn("DataTransfer file swap skipped:", err);
-            }
+                const originalFile = fileInput.files[0];
+                const compressed = await compressReceiptImage(originalFile, 500000);
 
-            const data = state.pendingOrderData;
-            const receiptNote = `Attached (${compressedFile.name})`;
-            data.templateParams.proof_of_payment = receiptNote;
-            data.templateParams.message = data.templateParams.message.replace(
-                "PROOF OF PAYMENT: Awaiting / Attached",
-                `PROOF OF PAYMENT: ${receiptNote}`
-            );
+                const data = state.pendingOrderData;
+                const receiptNote = `Attached (${compressed.name})`;
+                data.templateParams.proof_of_payment = receiptNote;
+                data.templateParams.attachment_name = compressed.name;
+                data.templateParams.attachment_data = compressed.base64;
+                data.templateParams.message = data.templateParams.message.replace(
+                    "PROOF OF PAYMENT: Awaiting / Attached",
+                    `PROOF OF PAYMENT: ${receiptNote}`
+                );
 
-            // Inject all order fields as hidden inputs so sendForm sends ONE complete email with both text & attachment
-            const hiddenContainer = document.getElementById('hiddenOrderInputs');
-            if (hiddenContainer) {
-                hiddenContainer.innerHTML = '';
-                Object.entries(data.templateParams).forEach(([key, val]) => {
-                    if (key === 'proof_of_payment') return; // Keep file input as proof_of_payment
-                    const input = document.createElement('input');
-                    input.type = 'hidden';
-                    input.name = key;
-                    input.value = val || '';
-                    hiddenContainer.appendChild(input);
-                });
-            }
-
-            const onComplete = () => {
-                state.lastOrderDetails = {
-                    orderNum: data.orderNum,
-                    email: data.customerEmail,
-                    isConfirmFlow: false
+                const onComplete = () => {
+                    state.lastOrderDetails = {
+                        orderNum: data.orderNum,
+                        email: data.customerEmail,
+                        isConfirmFlow: false
+                    };
+                    state.isSubmitting = false;
+                    state.view = 'success';
+                    render();
                 };
-                state.isSubmitting = false;
-                state.view = 'success';
-                render();
-            };
 
-            if (window.emailjs) {
-                emailjs.sendForm(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, e.target)
-                    .then(() => {
-                        onComplete();
-                    })
-                    .catch((err) => {
-                        console.warn('sendForm with attachment failed, falling back to text email:', err);
-                        sendOrderEmail(data.templateParams, onComplete);
-                    });
-            } else {
-                onComplete();
+                sendOrderEmail(data.templateParams, onComplete);
+            } catch (err) {
+                console.error("Receipt processing error:", err);
+                state.isSubmitting = false;
+                document.getElementById('loadingOverlay').classList.add('hidden');
+                alert("There was an issue reading your receipt image. Please try another JPG/PNG screenshot.");
             }
         };
 
