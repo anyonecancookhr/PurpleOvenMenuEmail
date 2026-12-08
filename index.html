@@ -1430,8 +1430,8 @@
             }
 
             const originalFile = fileInput.files[0];
-            if (originalFile.size > 4.5 * 1024 * 1024) {
-                alert("Your receipt file is over 4.5 MB. Please upload a smaller screenshot or photo.");
+            if (originalFile.size > 5 * 1024 * 1024) {
+                alert("Your receipt file is over 5 MB. Please upload a smaller screenshot or photo.");
                 return;
             }
 
