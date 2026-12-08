@@ -586,19 +586,6 @@
             if (timeSelect) {
                 timeSelect.addEventListener('focus', updateTimeSlots);
             }
-        }
-
-        function initFormEvents() {
-            const form = document.getElementById('orderForm');
-            const pickup = document.getElementById('pickupSelect');
-            const deliveryFields = document.getElementById('deliveryFields');
-            const deliveryCity = document.getElementById('deliveryCity');
-            const deliveryInput = document.getElementById('deliveryInput');
-            const giftContainer = document.getElementById('giftContainer');
-            const giftToggle = document.getElementById('giftToggle');
-            const giftFields = document.getElementById('giftFields');
-
-            pickup.addEventListener('change', updateTimeSlots);
 
             // --- Delivery Logic ---
             form.querySelectorAll('input[name="orderType"]').forEach(r => {
@@ -1265,7 +1252,38 @@
                 ? `Confirm First (${confirmReasons.join('; ')})` 
                 : `Auto-Pay Eligible (Proceeding to BDO Unibank Screen)`;
 
+            const fullFormattedSummary = [
+                `ORDER REFERENCE: #${orderNum}`,
+                `STATUS: ${paymentStatusNote}`,
+                `----------------------------------------`,
+                `CUSTOMER DETAILS`,
+                `Name: ${formData.get('customerName')}`,
+                `Mobile: ${customerMobile}`,
+                `Email: ${formData.get('customerEmail')}`,
+                `----------------------------------------`,
+                `FULFILLMENT DETAILS`,
+                `Type: ${orderType}`,
+                `Location: ${emailLocationText}`,
+                `Date & Time: ${orderDateStr} @ ${formData.get('orderTime')}`,
+                `Is Gift: ${isGift ? "Yes" : "No"}`,
+                isGift ? `Recipient: ${formData.get('recipientName')} (${formData.get('recipientMobile')})` : null,
+                isGift ? `Dedication: ${formData.get('dedication')}` : null,
+                `----------------------------------------`,
+                `ORDER ITEMS`,
+                itemsSummary.join('\n'),
+                `----------------------------------------`,
+                `TOTAL AMOUNT: ₱ ${totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}`,
+                `PROOF OF PAYMENT: ${isConfirmFlow ? "N/A (Pending Team Confirmation)" : "Awaiting / Attached"}`
+            ].filter(Boolean).join('\n');
+
             const templateParams = {
+                // Standard EmailJS default template fallbacks (prevents blank emails!)
+                name: formData.get('customerName'),
+                email: formData.get('customerEmail'),
+                title: `Purple Oven Order #${orderNum} - ${formData.get('customerName')}`,
+                message: fullFormattedSummary,
+
+                // Detailed custom template fields
                 order_number: orderNum,
                 customer_name: formData.get('customerName'),
                 customer_mobile: customerMobile,
@@ -1415,7 +1433,12 @@
             document.getElementById('loadingOverlay').classList.remove('hidden');
 
             const data = state.pendingOrderData;
-            data.templateParams.proof_of_payment = `Attached (${fileInput.files[0].name})`;
+            const receiptNote = `Attached (${fileInput.files[0].name})`;
+            data.templateParams.proof_of_payment = receiptNote;
+            data.templateParams.message = data.templateParams.message.replace(
+                "PROOF OF PAYMENT: Awaiting / Attached",
+                `PROOF OF PAYMENT: ${receiptNote}`
+            );
 
             // Inject all order fields as hidden inputs so sendForm sends ONE complete email with both text & attachment
             const hiddenContainer = document.getElementById('hiddenOrderInputs');
