@@ -155,10 +155,51 @@
             totalAmount: 0
         };
 
-        function getOrderNumber() {
-            const now = new Date();
+        // --- LIVE INTERNET PHILIPPINE TIME (UTC+8) SYNC ---
+        // Stores millisecond offset between true internet PH time and the device clock
+        let phTimeOffsetMs = 0;
+
+        async function syncInternetPhilippineTime() {
+            const endpoints = [
+                {
+                    url: "https://timeapi.io/api/Time/current/zone?timeZone=Asia/Manila",
+                    parse: (data) => data && data.dateTime ? new Date(data.dateTime + "+08:00").getTime() : NaN
+                },
+                {
+                    url: "https://worldtimeapi.org/api/timezone/Asia/Manila",
+                    parse: (data) => data && data.datetime ? new Date(data.datetime).getTime() : NaN
+                }
+            ];
+
+            for (const ep of endpoints) {
+                try {
+                    const res = await fetch(ep.url, { cache: 'no-store' });
+                    if (!res.ok) continue;
+                    const data = await res.json();
+                    const serverMs = ep.parse(data);
+                    if (!isNaN(serverMs)) {
+                        phTimeOffsetMs = serverMs - Date.now();
+                        console.log("Synced with live Philippine Time (offset ms):", phTimeOffsetMs);
+                        if (state.view === 'order_form' && document.getElementById('datePicker')) {
+                            initDatePicker();
+                        }
+                        return;
+                    }
+                } catch (err) {
+                    console.warn("Time API fallback:", ep.url, err);
+                }
+            }
+        }
+
+        function getPhilippineNow() {
+            const correctedNowMs = Date.now() + phTimeOffsetMs;
+            const now = new Date(correctedNowMs);
             const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
-            const hkTime = new Date(utc + (3600000 * 8));
+            return new Date(utc + (3600000 * 8));
+        }
+
+        function getOrderNumber() {
+            const hkTime = getPhilippineNow();
             const year = hkTime.getFullYear();
             const month = String(hkTime.getMonth() + 1).padStart(2, '0');
             const day = String(hkTime.getDate()).padStart(2, '0');
@@ -921,9 +962,7 @@
         }
 
         function initDatePicker() {
-            const now = new Date();
-            const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
-            const hkTime = new Date(utc + (3600000 * 8));
+            const hkTime = getPhilippineNow();
             
             const orderTypeInput = document.querySelector('input[name="orderType"]:checked');
             const orderType = orderTypeInput ? orderTypeInput.value : 'Pick Up';
@@ -931,10 +970,8 @@
             let pTime = new Date(hkTime);
 
             const isTodayClosed = isClosedDay(pTime);
-            if (isTodayClosed) {
-                const noticeEl = document.getElementById('holidayNotice');
-                if (noticeEl) noticeEl.classList.remove('hidden');
-            }
+            const noticeEl = document.getElementById('holidayNotice');
+            if (noticeEl) noticeEl.classList.toggle('hidden', !isTodayClosed);
 
             while (isClosedDay(pTime)) {
                 pTime.setDate(pTime.getDate() + 1);
@@ -1255,11 +1292,9 @@
 
             if (validationError) return;
 
-            // --- RULE 3: LEAD TIME CHECK (2:00 PM CUT-OFF) ---
+            // --- RULE 3: LEAD TIME CHECK (2:00 PM PH TIME CUT-OFF) ---
             const orderDateStr = formData.get('orderDate');
-            const now = new Date();
-            const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
-            const hkTime = new Date(utc + (3600000 * 8));
+            const hkTime = getPhilippineNow();
             const todayZero = new Date(hkTime.getFullYear(), hkTime.getMonth(), hkTime.getDate());
             
             const [y, m, d] = orderDateStr.split('-').map(Number);
@@ -1646,7 +1681,8 @@
             `;
         }
 
-        // Initialize App
+        // Initialize App & Sync Live Internet Time
+        syncInternetPhilippineTime();
         render();
     </script>
 </body>
