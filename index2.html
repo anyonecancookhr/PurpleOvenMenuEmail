@@ -428,7 +428,8 @@
         }
 
         function renderOrderForm() {
-            const isDeliveryEnabled = true;
+            const phNow = getPhilippineNow();
+            const isDeliveryEnabled = !(phNow.getFullYear() === 2026 && phNow.getMonth() === 11 && phNow.getDate() <= 31);
 
             const root = document.getElementById('app');
             root.innerHTML = `
@@ -484,9 +485,9 @@
                                     <label><input type="radio" name="orderType" value="Pick Up" checked class="h-5 w-5 text-purple-600"> Pick Up</label>
                                     ${isDeliveryEnabled ? `
                                     <label><input type="radio" name="orderType" value="Delivery" class="h-5 w-5 text-purple-600"> Delivery</label>
-                                    ` : ''}
+                                    ` : `<span class="text-xs text-purple-700 font-medium self-center">(Pick Up only until Dec 31)</span>`}
                                 </div>
-                                <select id="pickupSelect" name="pickupLocation" class="w-full p-3 border rounded-lg"><option value="" disabled selected>Select branch...</option>${pickUpLocations.map(l => `<option value="${l}">${l}</option>`).join('')}</select>
+                                <select id="pickupSelect" name="pickupLocation" required class="w-full p-3 border rounded-lg"><option value="" disabled selected>Select branch...</option>${pickUpLocations.map(l => `<option value="${l}">${l}</option>`).join('')}</select>
                                 <div id="deliveryFields" class="hidden space-y-2">
                                     <select id="deliveryCity" name="deliveryCity" class="w-full p-3 border rounded-lg">
                                         <option value="" disabled selected>Select city...</option>
@@ -1312,6 +1313,13 @@
             const orderType = formData.get('orderType');
             const isDeliveryOrder = (orderType === 'Delivery');
 
+            if (orderType === 'Pick Up' && !formData.get('pickupLocation')) {
+                alert("Please select a pick-up branch.");
+                const pickupEl = document.getElementById('pickupSelect');
+                if (pickupEl) pickupEl.focus();
+                return;
+            }
+
             // --- RULE 5: INTERNATIONAL CONTACT NUMBER ---
             const customerMobile = formData.get('customerMobile') || '';
             const isInternationalMobile = !isPhilippineNumber(customerMobile);
@@ -1494,7 +1502,7 @@
                             </div>
                             <div class="flex justify-between items-center">
                                 <span class="text-blue-200">Account Number:</span>
-                                <span class="font-mono font-bold text-base bg-blue-950 px-3 py-1 rounded">0110-9800-3452</span>
+                                <span class="font-mono font-bold text-base bg-blue-950 px-3 py-1 rounded">0045-8012-3456</span>
                             </div>
                         </div>
                     </div>
